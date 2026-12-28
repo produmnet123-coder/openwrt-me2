@@ -1,0 +1,297 @@
+name: ME2 RAM
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev python3-setuptools python3-pyelftools rsync swig unzip zlib1g-dev file wget zstd libelf-dev libpython3-dev
+      - name: Prepare ME2 profile and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v25.12.7 https://github.com/openwrt/openwrt.git openwrt
+          cat >me2.patch <<'PATCH'
+          diff --git a/target/linux/ramips/dts/mt7621_snr_snr-cpe-me2.dts b/target/linux/ramips/dts/mt7621_snr_snr-cpe-me2.dts
+          new file mode 100644
+          index 0000000..e70b707
+          --- /dev/null
+          +++ b/target/linux/ramips/dts/mt7621_snr_snr-cpe-me2.dts
+          @@ -0,0 +1,198 @@
+          +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+          +#include "mt7621.dtsi"
+          +
+          +#include <dt-bindings/gpio/gpio.h>
+          +#include <dt-bindings/input/input.h>
+          +#include <dt-bindings/leds/common.h>
+          +
+          +/ {
+          +	compatible = "snr,snr-cpe-me2", "mediatek,mt7621-soc";
+          +	model = "SNR-CPE-ME2";
+          +
+          +	aliases {
+          +		led-boot = &led_sys;
+          +		led-failsafe = &led_sys;
+          +		led-running = &led_sys;
+          +		led-upgrade = &led_sys;
+          +	};
+          +
+          +	leds {
+          +		compatible = "gpio-leds";
+          +
+          +		led_sys: sys {
+          +			color = <LED_COLOR_ID_GREEN>;
+          +			function = LED_FUNCTION_STATUS;
+          +			gpios = <&gpio 15 GPIO_ACTIVE_LOW>;
+          +		};
+          +
+          +		vpn {
+          +			color = <LED_COLOR_ID_GREEN>;
+          +			function = LED_FUNCTION_STATUS;
+          +			gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
+          +		};
+          +
+          +		usb {
+          +			color = <LED_COLOR_ID_GREEN>;
+          +			function = LED_FUNCTION_USB;
+          +			gpios = <&gpio 13 GPIO_ACTIVE_LOW>;
+          +			trigger-sources = <&xhci_ehci_port1>;
+          +			linux,default-trigger = "usbport";
+          +		};
+          +	};
+          +
+          +	keys {
+          +		compatible = "gpio-keys";
+          +
+          +		reset {
+          +			label = "reset";
+          +			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
+          +			linux,code = <KEY_RESTART>;
+          +		};
+          +	};
+          +};
+          +
+          +&reg_vbus {
+          +	/delete-property/ regulator-always-on;
+          +	gpios = <&gpio 17 GPIO_ACTIVE_HIGH>;
+          +	enable-active-high;
+          +};
+          +
+          +&state_default {
+          +	gpio {
+          +		groups = "uart2", "uart3", "jtag";
+          +		function = "gpio";
+          +	};
+          +};
+          +
+          +&spi0 {
+          +	status = "okay";
+          +
+          +	flash@0 {
+          +		compatible = "jedec,spi-nor";
+          +		reg = <0>;
+          +		spi-max-frequency = <44000000>;
+          +
+          +		partitions {
+          +			compatible = "fixed-partitions";
+          +			#address-cells = <1>;
+          +			#size-cells = <1>;
+          +
+          +			partition@0 {
+          +				label = "u-boot";
+          +				reg = <0x0 0x30000>;
+          +				read-only;
+          +			};
+          +
+          +			partition@30000 {
+          +				label = "config";
+          +				reg = <0x30000 0x10000>;
+          +				read-only;
+          +			};
+          +
+          +			partition@40000 {
+          +				label = "factory";
+          +				reg = <0x40000 0x10000>;
+          +				read-only;
+          +
+          +				nvmem-layout {
+          +					compatible = "fixed-layout";
+          +					#address-cells = <1>;
+          +					#size-cells = <1>;
+          +
+          +					eeprom_factory_0: eeprom@0 {
+          +						reg = <0x0 0x4da8>;
+          +					};
+          +
+          +					macaddr_factory_8004: macaddr@8004 {
+          +						reg = <0x8004 0x6>;
+          +					};
+          +
+          +					macaddr_factory_e000: macaddr@e000 {
+          +						reg = <0xe000 0x6>;
+          +					};
+          +
+          +					macaddr_factory_e006: macaddr@e006 {
+          +						reg = <0xe006 0x6>;
+          +					};
+          +				};
+          +			};
+          +
+          +			partition@50000 {
+          +				label = "stock-kernel-rootfs";
+          +				reg = <0x50000 0xeb0000>;
+          +				read-only;
+          +			};
+          +
+          +			partition@f00000 {
+          +				label = "stock-rw-fs";
+          +				reg = <0xf00000 0x100000>;
+          +				read-only;
+          +			};
+          +		};
+          +	};
+          +};
+          +
+          +// Candidate copper WAN topology. Verify on hardware.
+          +&ethphy0 {
+          +	/delete-property/ interrupts;
+          +};
+          +
+          +&gmac0 {
+          +	nvmem-cells = <&macaddr_factory_e000>;
+          +	nvmem-cell-names = "mac-address";
+          +};
+          +
+          +&gmac1 {
+          +	status = "okay";
+          +	label = "wan";
+          +	phy-handle = <&ethphy0>;
+          +
+          +	nvmem-cells = <&macaddr_factory_e006>;
+          +	nvmem-cell-names = "mac-address";
+          +};
+          +
+          +&switch0 {
+          +	ports {
+          +		port@1 {
+          +			status = "okay";
+          +			label = "lan1";
+          +		};
+          +
+          +		port@2 {
+          +			status = "okay";
+          +			label = "lan2";
+          +		};
+          +
+          +		port@3 {
+          +			status = "okay";
+          +			label = "lan3";
+          +		};
+          +
+          +		port@4 {
+          +			status = "okay";
+          +			label = "lan4";
+          +		};
+          +	};
+          +};
+          +
+          +&pcie {
+          +	status = "okay";
+          +};
+          +
+          +&pcie0 {
+          +	wifi@0,0 {
+          +		compatible = "mediatek,mt76";
+          +		reg = <0x0000 0 0 0 0>;
+          +		nvmem-cells = <&eeprom_factory_0>;
+          +		nvmem-cell-names = "eeprom";
+          +
+          +		#address-cells = <1>;
+          +		#size-cells = <0>;
+          +
+          +		band@1 {
+          +			reg = <1>;
+          +			nvmem-cells = <&macaddr_factory_8004>;
+          +			nvmem-cell-names = "mac-address";
+          +		};
+          +	};
+          +};
+          diff --git a/target/linux/ramips/image/mt7621.mk b/target/linux/ramips/image/mt7621.mk
+          index 1b6360b..4099acc 100644
+          --- a/target/linux/ramips/image/mt7621.mk
+          +++ b/target/linux/ramips/image/mt7621.mk
+          @@ -2810,6 +2810,18 @@ define Device/snr_snr-cpe-me2-lite
+           endef
+           TARGET_DEVICES += snr_snr-cpe-me2-lite
+           
+          +define Device/snr_snr-cpe-me2
+          +  $(Device/dsa-migration)
+          +  $(Device/uimage-lzma-loader)
+          +  IMAGE_SIZE := 15040k
+          +  DEVICE_VENDOR := SNR
+          +  DEVICE_MODEL := SNR-CPE-ME2
+          +  UIMAGE_NAME := $$(DEVICE_MODEL)
+          +  DEVICE_PACKAGES := kmod-mt7615-firmware kmod-usb3 \
+          +	kmod-usb-ledtrig-usbport -uboot-envtools ppp ppp-mod-pppoe odhcp6c odhcpd-ipv6only
+          +endef
+          +TARGET_DEVICES += snr_snr-cpe-me2
+          +
+           define Device/snr_snr-cpe-me2-sfp
+             $(Device/dsa-migration)
+             $(Device/uimage-lzma-loader)
+          PATCH
+          cat >build.sh <<'SCRIPT'
+          #!/bin/sh
+          # Run from a fresh OpenWrt v25.12.7 checkout.
+          set -eu
+          here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          test "$(git describe --tags --exact-match HEAD)" = v25.12.7
+          test ! -e .config || { echo "Use a fresh checkout without .config"; exit 1; }
+          git apply --check "$here/me2.patch"
+          git apply "$here/me2.patch"
+          cat >.config <<'CONFIG'
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt7621=y
+          CONFIG_TARGET_ramips_mt7621_DEVICE_snr_snr-cpe-me2=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          # CONFIG_TARGET_ROOTFS_SQUASHFS is not set
+          CONFIG_IPV6=y
+          CONFIG_PACKAGE_ppp=y
+          CONFIG_PACKAGE_ppp-mod-pppoe=y
+          CONFIG_PACKAGE_odhcp6c=y
+          CONFIG_PACKAGE_odhcpd-ipv6only=y
+          CONFIG
+          make defconfig
+          for key in TARGET_ramips_mt7621_DEVICE_snr_snr-cpe-me2 TARGET_ROOTFS_INITRAMFS IPV6 PACKAGE_ppp-mod-pppoe PACKAGE_odhcp6c PACKAGE_odhcpd-ipv6only; do
+           grep -qx "CONFIG_${key}=y" .config || exit 1
+          done
+          make -j4 download || make -j1 download
+          make -j"$(nproc)" V=s
+          set -- bin/targets/ramips/mt7621/*-snr_snr-cpe-me2-initramfs-kernel.bin
+          test "$#" -eq 1 && test -s "$1" || { echo "Check initramfs output"; exit 1; }
+          sha256sum "$1"
+          SCRIPT
+          mkdir result
+          cd openwrt
+          sh ../build.sh > ../build.log 2>&1 || { tail -100 ../build.log; exit 1; }
+          cp bin/targets/ramips/mt7621/*-snr_snr-cpe-me2-initramfs-kernel.bin ../result/
+          cp .config ../result/config.txt
+          cd ../result
+          file *.bin | tee image-info.txt
+          grep -qi 'u-boot' image-info.txt
+          sha256sum *.bin > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ME2-RAM-ONLY
+          path: result/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
